@@ -39,12 +39,12 @@ on:
         type: boolean
         default: false
       data_source:
-        description: "yahoo (default, unchanged) | store (read Drive OHLCV store; Yahoo only for tickers absent from store)"
+        description: "store (default) | yahoo (legacy)"
         type: choice
         options:
           - yahoo
           - store
-        default: yahoo
+        default: store
       asof:
         description: "YYYY-MM-DD target session (dry_run only; blank = last complete session)"
         default: ""
