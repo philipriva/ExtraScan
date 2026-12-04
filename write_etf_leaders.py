@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 import warnings
+from datetime import date
 from typing import Optional
 
 warnings.simplefilter(action="ignore", category=FutureWarning)
@@ -34,6 +36,114 @@ DEFAULT_SHEET_ID = "1FSOmey7ALHFuYXxZSgjZnjWA5zpmbiv48PWAJD_yYRk"
 TAB_QQ = "QQscan"
 ETF_TABS = ("yellowETF", "whiteETF")
 ALL_TABS = ("yellowALL", "whiteballALL")
+
+# Daily run_extrascan.rows_for stamps column C as "YYYY-MM-DD EOD ET" (no header).
+_DAILY_ASOF_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})(?:\s+EOD\s+ET)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_daily_asof(value: str) -> date | None:
+    """Parse a Daily tab column-C stamp ('YYYY-MM-DD EOD ET' or ISO date)."""
+    s = (value or "").strip()
+    m = _DAILY_ASOF_RE.match(s)
+    if not m:
+        return None
+    try:
+        return date.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+
+
+def session_from_asof_column(values: list[str] | None) -> tuple[date | None, str]:
+    """One tab's column C → (unique session, status).
+
+    status is 'ok', 'empty', 'missing', 'mixed', or 'unreadable'.
+    values is None when the tab could not be read (missing / API error).
+    """
+    if values is None:
+        return None, "missing"
+    dates: list[date] = []
+    for v in values:
+        s = (v or "").strip()
+        if not s:
+            continue
+        d = parse_daily_asof(s)
+        if d is None:
+            return None, "unreadable"
+        dates.append(d)
+    if not dates:
+        return None, "empty"
+    uniq = sorted(set(dates))
+    if len(uniq) > 1:
+        return None, "mixed"
+    return uniq[0], "ok"
+
+
+def evaluate_daily_session_gate(
+    tab_asofs: dict[str, list[str] | None],
+    expected: date,
+) -> tuple[bool, str]:
+    """Fail-closed check of Daily yellowALL / whiteballALL session vs expected.
+
+    Returns (ok, log_line). Failures start with 'FAIL-CLOSED:'.
+    A tab may be empty (0 hits) if the other tab has a unique matching date.
+    Missing, mixed, unreadable, disagreeing, or both-empty → fail.
+    """
+    expected_s = expected.isoformat()
+    parts: list[str] = []
+    hard_fail = False
+    sessions: list[date] = []
+    for tab in ALL_TABS:
+        sess, st = session_from_asof_column(tab_asofs.get(tab))
+        if st == "ok" and sess is not None:
+            sessions.append(sess)
+            parts.append(f"{tab}={sess.isoformat()}")
+        else:
+            parts.append(f"{tab}={st}")
+            if st != "empty":
+                hard_fail = True
+    detail = "; ".join(parts)
+
+    def fail(session_label: str) -> tuple[bool, str]:
+        return (
+            False,
+            f"FAIL-CLOSED: Daily session={session_label} expected={expected_s}; "
+            f"not writing G/H ({detail})",
+        )
+
+    if hard_fail:
+        return fail("unreadable")
+    if not sessions:
+        return fail("unreadable")
+    uniq = sorted(set(sessions))
+    if len(uniq) > 1:
+        return fail("mixed")
+    got = uniq[0]
+    if got != expected:
+        return fail(got.isoformat())
+    return True, (
+        f"Daily session gate PASS: session={got.isoformat()} expected={expected_s} "
+        f"({detail})"
+    )
+
+
+def read_daily_asof_columns(
+    sa_json: str, spreadsheet_id: str
+) -> dict[str, list[str] | None]:
+    """Read Daily ALL tabs' column C. Missing/unreadable tabs map to None."""
+    gc = _client(sa_json)
+    sh = gc.open_by_key(spreadsheet_id)
+    out: dict[str, list[str] | None] = {}
+    for tab in ALL_TABS:
+        try:
+            ws = sh.worksheet(tab)
+            out[tab] = ws.col_values(3)
+        except Exception as exc:
+            print(f"Daily session gate: cannot read {tab}!C: {exc}", flush=True)
+            out[tab] = None
+    return out
 
 
 def _read_col_a(sa_json: str, spreadsheet_id: str, tab: str) -> list[str]:
@@ -243,6 +353,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.dry_run and not sa:
         print("ERROR: set GOOGLE_SERVICE_ACCOUNT_JSON to write", file=sys.stderr)
         return 2
+
+    # Fail-closed: Daily ALL tabs must carry the expected session before any G/H write.
+    expected = last_complete_us_session_date()
+    if sa:
+        tab_asofs = read_daily_asof_columns(sa, args.sheet_id)
+        ok, gate_msg = evaluate_daily_session_gate(tab_asofs, expected)
+        print(gate_msg, file=(sys.stdout if ok else sys.stderr), flush=True)
+        if not ok:
+            return 4
 
     # --- Column H first (fast Sheets-only) ---
     if not args.skip_h:

@@ -5,17 +5,15 @@ name: ETF Leaders to QQscan G+H
 # Reuses GOOGLE_SERVICE_ACCOUNT_JSON. Does not touch Fund Flow tabs / QQscan A·J.
 # Stops writing F (prior F left uncleared).
 #
-# Triggers (belt + suspenders + after Fund Flow):
-# 1) workflow_run — after Daily ExtraScan succeeds (fresh yellow/white + ALL)
-# 2) schedule primary/backup — GitHub UTC cron (can delay/skip after YAML churn)
-# 3) workflow_dispatch — manual / API
+# Triggers:
+# 1) schedule primary/backup — GitHub UTC cron (can delay/skip after YAML churn)
+# 2) workflow_dispatch — manual / API
+# workflow_run after Daily ExtraScan was removed 2026-12-04 (fail-closed
+# Daily session gate in write_etf_leaders.py is the write guard).
 #
 # Scheduler resync: 2026-10-23 — G/H retarget after Philip request.
 # Avoid colliding Fund Flow 15 20 and QQscan 30 2 / 15 4.
 on:
-  workflow_run:
-    workflows: ["Daily ExtraScan"]
-    types: [completed]
   schedule:
 # Primary trigger is the 07:30 JST routine (workflow_dispatch), approved
 # 2026-11-17 (Philip / 指原). GitHub schedule is a midday backup only:
@@ -26,7 +24,7 @@ on:
 # routine dispatch remains the punctuality guarantee.
     # Morning trigger: 07:13 JST Tue–Sat = `13 22 * * 1-5` UTC.
     - cron: "13 22 * * 1-5"
-    # Midday backup: 12:53 JST Tue–Sat (also workflow_run after Daily) = `53 3 * * 2-6` UTC.
+    # Midday backup: 12:53 JST Tue–Sat = `53 3 * * 2-6` UTC.
     - cron: "53 3 * * 2-6"
   workflow_dispatch:
 
