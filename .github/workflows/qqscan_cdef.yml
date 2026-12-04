@@ -9,26 +9,20 @@ name: QQscan C D E F
 # 1) workflow_dispatch — 07:30 JST routine primary, after us-exclude, not
 #    immediately after Daily (a workflow_run hook would overlap Zhuli/Pulse
 #    Yahoo pulls). Default dry_run=false, all C,D,E,F.
-# 2) schedule — midday backup only (see on.schedule). Passes
-#    --skip-if-primary-done so a successful morning run is a no-op.
+# 2) schedule — REMOVED 2026-12-04 (Chung's decision, see on: below):
+#    schedule runs cannot pass inputs, so they never received
+#    --data-source and fell back to the script's yahoo default.
 # 3) workflow_run after Daily ExtraScan was removed so CDEF does not jump
 #    the staggered dispatch queue.
 # Freshness/.90 guard unchanged: stale → that group is not written (old values
 # kept), run fails (exit 3).
 # concurrency group qqscan-cdef (cancel-in-progress: false).
 on:
-  schedule:
-# Primary trigger is the 07:30 JST routine (workflow_dispatch), approved
-# 2026-11-17 (Philip / 指原). GitHub schedule is a midday backup only:
-# odd minutes, Tue–Sat, staggered so writers do not share a Yahoo pull.
-# Skip-if-session-already-succeeded makes this a no-op after a successful
-# morning run. Morning crons added 2026-11-26 (Philip decoupling decision):
-# an independent trigger layer only — GitHub schedule has no SLA, so the
-# routine dispatch remains the punctuality guarantee.
-    # Morning trigger: 08:03 JST Tue–Sat = `3 23 * * 1-5` UTC.
-    - cron: "3 23 * * 1-5"
-    # Midday backup: 14:07 JST Tue–Sat = `7 5 * * 2-6` UTC.
-    - cron: "7 5 * * 2-6"
+# Schedule triggers removed 2026-12-04 (Chung's decision). CDEF is now
+# workflow_dispatch only, like Daily / us-exclude / Zhuli (their schedules
+# were removed 2026-12-03). Routine dispatch is by Muse (store mode):
+# 06:45 chain, 10:05 check, 12:55 midday recovery JST. Manual dispatch
+# remains available as the human backstop.
   workflow_dispatch:
     inputs:
       columns:
