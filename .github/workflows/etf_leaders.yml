@@ -22,8 +22,6 @@ on:
 # morning run. Morning crons added 2026-11-26 (Philip decoupling decision):
 # an independent trigger layer only — GitHub schedule has no SLA, so the
 # routine dispatch remains the punctuality guarantee.
-    # Morning trigger: 07:13 JST Tue–Sat = `13 22 * * 1-5` UTC.
-    - cron: "13 22 * * 1-5"
     # Midday backup: 12:53 JST Tue–Sat = `53 3 * * 2-6` UTC.
     - cron: "53 3 * * 2-6"
   workflow_dispatch:
