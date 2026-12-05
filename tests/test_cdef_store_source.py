@@ -74,13 +74,21 @@ def test_manifest_ahead_of_target_ok(tmp_path):
 
 
 # ---------- frame conversion ----------
-def test_rows_to_frame_auto_adjusts_like_yfinance():
-    # adj/close = 0.5 on old bars, Massive tail (NaN adj) -> ratio 1 (bfill none -> fillna 1)
+def test_rows_to_frame_is_raw_basis_ignores_adj_close():
+    # adj_close != close (dividend-adjusted history, NaN on Massive tail) must NOT alter O/H/L/C.
     r = _rows("AAA", [10, 10, 10, 10], adj=[5, 5, 10, float("nan")])
     f = css.rows_to_frame(r)
-    assert list(f["Close"]) == [5, 5, 10, 10]
-    assert list(f["High"]) == [5.5, 5.5, 11, 11]
+    assert list(f["Close"]) == [10, 10, 10, 10]
+    assert list(f["High"]) == [11, 11, 11, 11]
+    assert list(f["Low"]) == list(r.sort_values("date")["low"].astype(float))
+    assert list(f["Open"]) == list(r.sort_values("date")["open"].astype(float))
     assert list(f.columns) == ["Open", "High", "Low", "Close", "Volume"]
+
+
+def test_rows_to_frame_same_with_or_without_adj_close():
+    a = css.rows_to_frame(_rows("AAA", [10, 12, 14, 16], adj=[5, 6, 7, 8]))
+    b = css.rows_to_frame(_rows("AAA", [10, 12, 14, 16], adj=[float("nan")] * 4))
+    pd.testing.assert_frame_equal(a, b)
 
 
 def test_lookback_window_matches_yahoo_path(tmp_path):

@@ -11,9 +11,10 @@ Reads the shared OHLCV store (Drive folder OHLCV_STORE_FOLDER_ID):
 * Fail-closed: if manifest ``session`` < target session the store is not ready
   -> ``StoreNotReady`` (caller BLOCKS, writes nothing). md5 of every shard is
   checked against the manifest; mismatch -> ``StoreNotReady``.
-* Frames match the Yahoo path's shape: yfinance ``auto_adjust=True`` style
-  (O/H/L/C scaled by adj_close/close, bfilled, Massive bars ratio 1) and the
-  same ``LOOKBACK_DAYS`` window as marketdata.download_daily.
+* Frames carry the store's RAW price basis (Philip 2026-12-06): O/H/L/C are the
+  store bars as written -- split-adjusted only, NOT dividend-adjusted. The
+  adj_close column is ignored (no adj_close/close rescale). Same columns and
+  the same ``LOOKBACK_DAYS`` window as marketdata.download_daily.
 * Tickers absent from the store are filled with marketdata.download_daily
   (Yahoo primary + its normal fallbacks). Still missing -> not fresh.
 * Freshness itself is decided by write_qqscan_cdef.evaluate (last bar ==
@@ -94,7 +95,11 @@ def check_manifest(store_dir: Path, expected: date) -> dict:
 
 
 def rows_to_frame(rows: pd.DataFrame) -> pd.DataFrame:
-    """Unified store rows -> yfinance auto_adjust=True style frame (Open..Volume)."""
+    """Unified store rows -> raw-basis frame (Open..Volume).
+
+    Store bars are split-adjusted, not dividend-adjusted (ohlcv_store.py), so
+    O/H/L/C are used as stored. ``adj_close`` is deliberately NOT applied.
+    """
     if rows is None or len(rows) == 0:
         return pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
     r = rows.sort_values("date")
@@ -108,10 +113,6 @@ def rows_to_frame(rows: pd.DataFrame) -> pd.DataFrame:
         },
         index=pd.DatetimeIndex(pd.to_datetime(r["date"]).values, name="Date"),
     )
-    adj = pd.Series(pd.to_numeric(r["adj_close"], errors="coerce").values, index=f.index)
-    ratio = (adj / f["Close"]).bfill().fillna(1.0)
-    for c in ("Open", "High", "Low", "Close"):
-        f[c] = f[c] * ratio
     return f
 
 
