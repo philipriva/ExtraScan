@@ -6,8 +6,11 @@ name: Zhuli L/M to QQscan (store)
 # from write_zhuli_lm.py (legacy Yahoo writer stays as fallback; not modified).
 # Writes ONLY QQscan L and M (write_column: own column only, row-1 label kept,
 # tickers from row 2), then reads back and verifies. No other column/tab.
-# Fail-closed: store manifest session < target, md5 mismatch, fresh < .90, or
-# mcap shares source unset/lookup errors -> result=BLOCKED, nothing written.
+# Universe: fixed 6,583 (data/zhuli_universe_6583.txt). Mcap = shares from
+# data/ALLUS_reference_market_cap.csv x raw store close > $100M (no Yahoo at all;
+# no shares = fails the gate).
+# Fail-closed: store manifest session < target, md5 mismatch, or fresh < .90
+# -> result=BLOCKED, nothing written.
 #
 # Trigger: workflow_dispatch ONLY (phase 1; dispatched by 指原's chain after the
 # store lands). No schedule, no workflow_run.
@@ -21,13 +24,6 @@ on:
       asof:
         description: "YYYY-MM-DD target session (dry_run only; blank = last complete session)"
         default: ""
-      mcap_shares_source:
-        description: "Shares source for mcap = shares x raw close (unset = BLOCKED until decided)"
-        type: choice
-        options:
-          - unset
-          - yahoo_shares
-        default: unset
 
 permissions:
   contents: read
@@ -55,13 +51,12 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           ASOF_INPUT: ${{ inputs.asof }}
-          MCAP_SRC: ${{ inputs.mcap_shares_source }}
         run: |
           set -euo pipefail
           EXTRA=()
           if [ "${{ inputs.dry_run }}" = "true" ]; then EXTRA+=(--dry-run); fi
           if [ -n "${ASOF_INPUT:-}" ]; then EXTRA+=(--asof "$ASOF_INPUT"); fi
-          python write_zhuli_lm_store.py --mcap-shares-source "$MCAP_SRC" \
+          python write_zhuli_lm_store.py \
             --out-json zhuli_store_result.json "${EXTRA[@]}"
       - name: Upload result
         if: always()

@@ -16,11 +16,13 @@ write_zhuli_lm.py is NOT modified and stays as the fallback.
   close>EMA200, >=220 daily bars, >=40 weekly bars, mcap>$100M.
   M = daily bull crosses above bear (prev bull<=bear, last bull>bear).
   L = same cross on W-FRI weekly bars, forming week dropped.
-* Universe: run_extrascan.universe_us_ex_etf_fund (US ex-ETF/fund), or
-  --universe-file.
-* Market cap = shares x raw store close, only on technical hits. The shares
-  source is an OPEN SPEC QUESTION; until it is decided, --mcap-shares-source
-  defaults to ``unset`` which BLOCKS (never writes) — see README of the PR.
+* Universe: FIXED 6,583 names, data/zhuli_universe_6583.txt (canonical list from
+  指原 2026-12-08; changes only by deliberate letter, never auto-follows a live
+  Nasdaq Trader list). Tickers with no Store bar are not screened and not filled.
+* Market cap = shares_outstanding (data/ALLUS_reference_market_cap.csv, ref_date
+  2026-12-01, the ONLY source; no Yahoo/network lookups) x raw store close for
+  the session, > $100M, applied to technical hits. No shares = cannot compute =
+  fails the mcap gate (not filled from anywhere).
 * Freshness: same .90 gate as Daily/CDEF (fresh = screened symbols whose last
   bar == target session; denom = screened). Below .90 -> result=BLOCKED, no write.
 * Write: QQscan!L (weekly) and QQscan!M (daily) ONLY, via sheets_writer.write_column
@@ -47,7 +49,9 @@ DEFAULT_SHEET_ID = z.DEFAULT_SHEET_ID
 TAB_QQ = z.TAB_QQ
 COL_L, COL_M = "L", "M"
 MIN_FRESH = 0.90
-MCAP_SOURCES = ("unset", "yahoo_shares")
+ROOT = Path(__file__).resolve().parent
+DEFAULT_UNIVERSE = ROOT / "data" / "zhuli_universe_6583.txt"
+DEFAULT_MCAP_REF = ROOT / "data" / "ALLUS_reference_market_cap.csv"
 
 
 # ------------------------------------------------------------------ data ----
@@ -110,25 +114,39 @@ def screen(frames: dict, syms: list[str], asof: Optional[date]) -> dict:
 
 
 # ------------------------------------------------------------------ mcap ----
-def yahoo_shares(sym: str) -> Optional[float]:
-    """Shares outstanding for ONE candidate (not a bulk price pull)."""
-    try:
-        import yfinance as yf
+def load_shares(path: Path) -> dict[str, float]:
+    """{ticker: shares_outstanding} from the reference CSV (rows without shares dropped).
 
-        fi = yf.Ticker(sym).fast_info
-        sh = getattr(fi, "shares", None)
-        if sh is None and hasattr(fi, "get"):
-            sh = fi.get("shares")
-        sh = float(sh) if sh is not None else None
-        return None if sh is None or pd.isna(sh) or sh <= 0 else sh
-    except Exception:
-        return None
+    The reference file carries Massive-style class tickers (BRK.B); the universe /
+    Store use Yahoo-style (BRK-B). Both spellings are indexed so lookups work.
+    """
+    df = pd.read_csv(path, dtype={"ticker": str})
+    out: dict[str, float] = {}
+    for t, sh in zip(df["ticker"], pd.to_numeric(df["shares_outstanding"], errors="coerce")):
+        if pd.isna(sh) or sh <= 0 or not isinstance(t, str):
+            continue
+        t = t.strip().upper()
+        out[t] = float(sh)
+        out.setdefault(t.replace(".", "-"), float(sh))
+    return out
 
 
-def mcap_filter(closes: dict[str, float], shares_fn: Callable[[str], Optional[float]]):
-    """mcap = shares x raw close. Uses write_zhuli_lm.filter_mcap (retries, budget)."""
-    lookup = lambda s: (lambda sh: None if sh is None else sh * closes[s])(shares_fn(s))
-    return z.filter_mcap(sorted(closes), lookup=lookup)
+def mcap_filter(closes: dict[str, float], shares: dict[str, float]):
+    """mcap = reference shares x raw store close > MCAP_MIN. Missing shares -> fail gate.
+
+    Returns (kept_symbols, info). Pure local computation, no lookups.
+    """
+    kept, no_shares, small = [], [], []
+    for s in sorted(closes):
+        sh = shares.get(s)
+        if sh is None:
+            no_shares.append(s)
+        elif sh * closes[s] > z.MCAP_MIN:
+            kept.append(s)
+        else:
+            small.append(s)
+    info = {"candidates": len(closes), "mcap_pass": len(kept), "no_shares": no_shares, "mcap_le_100m": small}
+    return kept, info
 
 
 # ----------------------------------------------------------------- write ----
@@ -160,9 +178,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="Compute only; never write Sheet")
     p.add_argument("--asof", default="", help="YYYY-MM-DD target session (dry-run only)")
     p.add_argument("--store-dir", default="", help="local dir with manifest.json + shards (skip Drive download)")
-    p.add_argument("--universe-file", default="", help="one symbol per line (default: universe_us_ex_etf_fund)")
-    p.add_argument("--mcap-shares-source", choices=MCAP_SOURCES, default="unset",
-                   help="shares source for mcap = shares x raw close (OPEN QUESTION; unset BLOCKS)")
+    p.add_argument("--universe-file", default=str(DEFAULT_UNIVERSE), help="fixed universe, one symbol per line")
+    p.add_argument("--mcap-ref", default=str(DEFAULT_MCAP_REF), help="reference CSV with shares_outstanding")
     p.add_argument("--out-json", default="zhuli_store_result.json")
     a = p.parse_args(argv)
 
@@ -198,17 +215,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         return finish(3, "BLOCKED", "source=store store_not_ready")
     result["store"] = {k: man.get(k) for k in ("session", "built_utc", "rows", "universe", "fresh_frac")}
 
-    if a.universe_file:
-        syms = [s.strip() for s in Path(a.universe_file).read_text().split() if s.strip()]
-    else:
-        from run_extrascan import universe_us_ex_etf_fund
-        syms = universe_us_ex_etf_fund()
-    print(f"universe n={len(syms)} expected={expected}", flush=True)
+    syms = list(dict.fromkeys(s.strip() for s in Path(a.universe_file).read_text().split() if s.strip()))
+    print(f"universe n={len(syms)} (fixed list {a.universe_file}) expected={expected}", flush=True)
 
     now = datetime.combine(expected, datetime.min.time()).replace(hour=23) if asof else None
     frames, sst = css.load_frames(syms, expected, store_dir, now=now, yahoo_fill=_no_yahoo_fill)
     sc = screen(frames, syms, asof)
-    stats = dict(sc["stats"], store=sst.store, store_absent=sst.store_absent)
+    stats = dict(sc["stats"], store=sst.store, store_absent=sst.store_absent, store_absent_symbols=sst.absent)
     ok_fresh, finfo = freshness_ok(list(sc["bar_dates"]), expected, MIN_FRESH)
     fresh_n, denom_n = int(finfo.get("fresh") or 0), int(finfo.get("screened") or 0)
     result.update(stats=stats, fresh=finfo, pre_mcap={"L": sc["cand_l"], "M": sc["cand_m"]})
@@ -218,18 +231,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not ok_fresh or not denom_n:
         return finish(3, "BLOCKED", extra + " reason=freshness", fresh_n, denom_n)
 
-    if a.mcap_shares_source == "unset":
-        result["mcap"] = "shares source unset (open spec question)"
-        print("BLOCKED (mcap shares source not decided) — not written", file=sys.stderr, flush=True)
-        return finish(4, "BLOCKED", extra + " reason=mcap_source_unset", fresh_n, denom_n)
-    cap_ok, minfo = mcap_filter(sc["closes"], yahoo_shares)
-    result["mcap"] = minfo
-    if not z.mcap_lookup_ok(minfo):
-        return finish(4, "BLOCKED", extra + f" reason=mcap_lookup err={minfo.get('mcap_err')}", fresh_n, denom_n)
+    shares = load_shares(Path(a.mcap_ref))
+    cap_ok, minfo = mcap_filter(sc["closes"], shares)
+    result["mcap"] = dict(minfo, ref=str(a.mcap_ref), ref_shares_n=len(shares))
     keep = set(cap_ok)
     hits_l = sorted(s for s in sc["cand_l"] if s in keep)
     hits_m = sorted(s for s in sc["cand_m"] if s in keep)
     result.update(L=hits_l, M=hits_m)
+    print(f"mcap gate: candidates={minfo['candidates']} pass={minfo['mcap_pass']} "
+          f"no_shares={len(minfo['no_shares'])} le_100m={len(minfo['mcap_le_100m'])}", flush=True)
     print(f"post-mcap L={len(hits_l)} M={len(hits_m)}", flush=True)
     extra += f" L={len(hits_l)} M={len(hits_m)}"
 
