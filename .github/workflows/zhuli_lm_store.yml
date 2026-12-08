@@ -1,0 +1,73 @@
+name: Zhuli L/M to QQscan (store)
+
+# L: weekly 主力做多上穿做空 → QQscan!L     M: daily 主力做多上穿做空 → QQscan!M
+# Claim 2026-12-08 (Tier 2, new workflow). Store mode, RAW basis (split-adjusted
+# only, no dividend scaling), zero Yahoo bulk. Formula/filters imported unchanged
+# from write_zhuli_lm.py (legacy Yahoo writer stays as fallback; not modified).
+# Writes ONLY QQscan L and M (write_column: own column only, row-1 label kept,
+# tickers from row 2), then reads back and verifies. No other column/tab.
+# Fail-closed: store manifest session < target, md5 mismatch, fresh < .90, or
+# mcap shares source unset/lookup errors -> result=BLOCKED, nothing written.
+#
+# Trigger: workflow_dispatch ONLY (phase 1; dispatched by 指原's chain after the
+# store lands). No schedule, no workflow_run.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Compute only; do not write Sheet"
+        type: boolean
+        default: false
+      asof:
+        description: "YYYY-MM-DD target session (dry_run only; blank = last complete session)"
+        default: ""
+      mcap_shares_source:
+        description: "Shares source for mcap = shares x raw close (unset = BLOCKED until decided)"
+        type: choice
+        options:
+          - unset
+          - yahoo_shares
+        default: unset
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  # Live runs share the legacy Zhuli group so two writers never touch L/M at once.
+  group: ${{ inputs.dry_run && 'zhuli-lm-store-dryrun' || 'zhuli-lm-qqscan' }}
+  cancel-in-progress: false
+
+jobs:
+  zhuli-lm-store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          pip install -r requirements.txt
+          pip install pyarrow==26.0.1 google-api-python-client==2.202.0
+      - name: Screen (store, raw) → QQscan L + M
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          ASOF_INPUT: ${{ inputs.asof }}
+          MCAP_SRC: ${{ inputs.mcap_shares_source }}
+        run: |
+          set -euo pipefail
+          EXTRA=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then EXTRA+=(--dry-run); fi
+          if [ -n "${ASOF_INPUT:-}" ]; then EXTRA+=(--asof "$ASOF_INPUT"); fi
+          python write_zhuli_lm_store.py --mcap-shares-source "$MCAP_SRC" \
+            --out-json zhuli_store_result.json "${EXTRA[@]}"
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhuli_lm_store_result
+          path: zhuli_store_result.json
+          if-no-files-found: ignore
+          retention-days: 14
