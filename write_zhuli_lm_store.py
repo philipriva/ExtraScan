@@ -117,17 +117,19 @@ def screen(frames: dict, syms: list[str], asof: Optional[date]) -> dict:
 def load_shares(path: Path) -> dict[str, float]:
     """{ticker: shares_outstanding} from the reference CSV (rows without shares dropped).
 
-    The reference file carries Massive-style class tickers (BRK.B); the universe /
-    Store use Yahoo-style (BRK-B). Both spellings are indexed so lookups work.
+    Production zhuli_store.load_ref (指原 2026-12-08): the reference ticker is
+    normalized on load ("." -> "-", upper) and used as the key; lookups afterwards
+    are EXACT match only (no trying both spellings at query time).
     """
     df = pd.read_csv(path, dtype={"ticker": str})
     out: dict[str, float] = {}
     for t, sh in zip(df["ticker"], pd.to_numeric(df["shares_outstanding"], errors="coerce")):
-        if pd.isna(sh) or sh <= 0 or not isinstance(t, str):
+        if not isinstance(t, str):
             continue
-        t = t.strip().upper()
+        t = t.strip().upper().replace(".", "-")  # load-time normalization (load_ref)
+        if pd.isna(sh) or sh <= 0:
+            continue  # rows without shares are not keyed
         out[t] = float(sh)
-        out.setdefault(t.replace(".", "-"), float(sh))
     return out
 
 
