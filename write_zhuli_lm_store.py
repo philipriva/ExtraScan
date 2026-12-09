@@ -120,13 +120,18 @@ def load_shares(path: Path) -> dict[str, float]:
     Production zhuli_store.load_ref (指原 2026-12-08): the reference ticker is
     normalized on load ("." -> "-", upper) and used as the key; lookups afterwards
     are EXACT match only (no trying both spellings at query time).
+    Duplicate keys: rule (b) — rows whose original ticker has lowercase letters
+    (class-style BCpC, TpC) are ignored; only the original all-caps row counts.
     """
     df = pd.read_csv(path, dtype={"ticker": str})
     out: dict[str, float] = {}
     for t, sh in zip(df["ticker"], pd.to_numeric(df["shares_outstanding"], errors="coerce")):
         if not isinstance(t, str):
             continue
-        t = t.strip().upper().replace(".", "-")  # load-time normalization (load_ref)
+        t = t.strip()
+        if t != t.upper():
+            continue  # rule (b): class-style rows with lowercase letters (BCpC, TpC) are not keys
+        t = t.replace(".", "-")  # load-time normalization (load_ref)
         if pd.isna(sh) or sh <= 0:
             continue  # rows without shares are not keyed
         out[t] = float(sh)
