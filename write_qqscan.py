@@ -213,8 +213,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 3
 
-    strong = _fetch_symbols(strong_url)
-    print(f"Source A: {STRONG_REPO}/{strong_name} n={len(strong)}", flush=True)
+    strong_raw = _fetch_symbols(strong_url)
+    # Dedup column A preserving order (Chung 2026-12-20 Tier 2): guards
+    # against stacked/appended Strong files writing duplicate symbols.
+    strong = list(dict.fromkeys(strong_raw))
+    print(
+        f"Source A: {STRONG_REPO}/{strong_name} n={len(strong)} "
+        f"(raw={len(strong_raw)}, deduped={len(strong_raw) - len(strong)})",
+        flush=True,
+    )
     print(
         f"Strong freshness OK (UTC today={datetime.now(timezone.utc).date().isoformat()}, "
         f"min={_expected_min_date().isoformat()})",
@@ -271,3 +278,4 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
