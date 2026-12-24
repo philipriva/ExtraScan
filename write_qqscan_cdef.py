@@ -36,8 +36,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -153,19 +154,47 @@ def prepare_daily(raw: pd.DataFrame, asof: Optional[date]) -> Optional[pd.DataFr
     return out if out is not None and not out.empty else None
 
 
+# Freshness denominator dead-name exclusion (Chung approved 2026-12-24):
+# warrant/unit/right suffix names and names with no bar for ~10 trading
+# days (last bar >14 calendar days before expected) are structurally
+# no-trade (Finnhub sample 0/30 traded on session 2026-12-23); they can
+# never be fresh and permanently drag the denominator below the 0.90 gate
+# even when data is complete. Excluded from BOTH fresh and denominator;
+# screening/hits unchanged (a fresh warrant can still be selected).
+_WUR_RE = re.compile(r"-(W|WS|U|UN|R|RT)$")
+_SPAC_SUFFIX_RE = re.compile(r"^[A-Z]{4,}(W|U)$")
+
+
+def _is_warrant_unit_right(sym: str) -> bool:
+    s = sym.upper()
+    if _WUR_RE.search(s):
+        return True
+    return len(s) >= 5 and bool(_SPAC_SUFFIX_RE.match(s))
+
+
+def _freshness_excluded(sym: str, last_bar, expected: date) -> bool:
+    if _is_warrant_unit_right(sym):
+        return True
+    return last_bar is not None and last_bar <= expected - timedelta(days=14)
+
+
 def evaluate(
     frames: dict[str, pd.DataFrame],
     universe: list[str],
     expected: date,
     checks: dict[str, callable],
     asof: Optional[date] = None,
+    exclude_dead: bool = False,
 ) -> dict:
     """Run named checks over universe; only symbols whose last bar == expected count.
 
-    Freshness uses the FULL universe as denominator (missing/stale = not fresh).
+    Freshness denominator = universe minus dead names when exclude_dead
+    (warrant/unit/right + no bar for ~10 trading days; see
+    _freshness_excluded). Missing/stale otherwise count as not fresh.
     """
     hits: dict[str, list[str]] = {k: [] for k in checks}
     fresh = 0
+    excluded = 0
     stale: list[str] = []
     missing: list[str] = []
     last_bars: dict[str, int] = {}
@@ -173,9 +202,25 @@ def evaluate(
         d = prepare_daily(frames.get(sym), asof)
         if d is None:
             missing.append(sym)
+            if exclude_dead and _freshness_excluded(sym, None, expected):
+                excluded += 1
             continue
         lb = pd.Timestamp(d.index[-1]).date()
         last_bars[lb.isoformat()] = last_bars.get(lb.isoformat(), 0) + 1
+        if exclude_dead and _freshness_excluded(sym, lb, expected):
+            excluded += 1
+            if lb != expected:
+                stale.append(sym)
+                continue
+            # fresh dead-name: hits still evaluated below, but it counts
+            # in neither fresh nor denominator.
+            for name, fn in checks.items():
+                try:
+                    if fn(d):
+                        hits[name].append(sym)
+                except Exception as exc:
+                    print(f"[skip {name}] {sym}: {exc}", file=sys.stderr, flush=True)
+            continue
         if lb != expected:
             stale.append(sym)
             continue
@@ -186,11 +231,13 @@ def evaluate(
                     hits[name].append(sym)
             except Exception as exc:  # pragma: no cover - defensive
                 print(f"[skip {name}] {sym}: {exc}", file=sys.stderr, flush=True)
-    n = len(universe)
+    n = len(universe) - excluded
     frac = (fresh / n) if n else 0.0
     return {
         "hits": {k: sorted(set(v)) for k, v in hits.items()},
         "universe": n,
+        "universe_full": len(universe),
+        "freshness_excluded": excluded,
         "fresh": fresh,
         "frac": round(frac, 4),
         "fresh_ok": n > 0 and frac >= MIN_FRESH_FRAC,
@@ -548,12 +595,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     if "E" in cols:
         uni = parse_symbols(args.symbols) if args.symbols.strip() else universe_us_ex_etf_fund()
         frames, us_dl = fetch(uni, expected)
-        ev = evaluate(frames, uni, expected, {"E": zhuli_daily_cross_up}, asof)
+        ev = evaluate(frames, uni, expected, {"E": zhuli_daily_cross_up}, asof, exclude_dead=True)
         result["groups"]["US"] = {k: v for k, v in ev.items() if k not in ("hits", "stale", "missing")}
         result["groups"]["US"]["n_stale"] = len(ev["stale"])
         result["groups"]["US"]["n_missing"] = len(ev["missing"])
         print(
-            f"[US] universe={ev['universe']} fresh={ev['fresh']} frac={ev['frac']} "
+            f"[US] universe={ev['universe']} (full={ev.get('universe_full')} "
+            f"excluded_dead={ev.get('freshness_excluded')}) fresh={ev['fresh']} frac={ev['frac']} "
             f"ok={ev['fresh_ok']} bars={ev['last_bar_hist']}",
             flush=True,
         )
